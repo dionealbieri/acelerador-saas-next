@@ -1,0 +1,55 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-acelerador_saas}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-acelerador_saas}
+      POSTGRES_DB: ${POSTGRES_DB:-acelerador_saas}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER:-acelerador_saas} -d $${POSTGRES_DB:-acelerador_saas}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  maildev:
+    # Pinned: `latest` currently resolves to a 3.x release candidate with a
+    # different REST API surface (`/api/email` instead of `/email`) than the
+    # e2e/helpers/mail.js client below expects. 2.1.0 is the last stable
+    # release with the classic, documented API.
+    image: maildev/maildev:2.1.0
+    restart: unless-stopped
+    environment:
+      MAILDEV_SMTP_PORT: ${MAILDEV_SMTP_PORT:-1025}
+      MAILDEV_WEB_PORT: ${MAILDEV_WEB_PORT:-1080}
+    ports:
+      - "${MAILDEV_SMTP_PORT:-1025}:1025"
+      - "${MAILDEV_WEB_PORT:-1080}:1080"
+    # The image's built-in HEALTHCHECK is unreliable in-container (`wget
+    # http://localhost:.../healthz` resolves "localhost" to IPv6 `::1`
+    # inside the container, but the app only listens on IPv4) — always
+    # reports unhealthy even though the service works fine from the host.
+    # Override with an equivalent check using 127.0.0.1 instead of
+    # localhost (sidesteps the IPv6 issue) rather than disabling it
+    # outright — GitHub Actions' own readiness script chokes if a service
+    # image declares a HEALTHCHECK but reports no health state at all.
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -O - http://127.0.0.1:${MAILDEV_WEB_PORT:-1080}/healthz || exit 1",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:

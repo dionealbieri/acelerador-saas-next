@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: acelerador_saas
+          POSTGRES_PASSWORD: acelerador_saas
+          POSTGRES_DB: acelerador_saas
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U acelerador_saas -d acelerador_saas"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      maildev:
+        # Pinned to the last stable release with the classic REST API
+        # (`/email`) — see docker-compose.yml for why.
+        image: maildev/maildev:2.1.0
+        ports:
+          - 1025:1025
+          - 1080:1080
+        # The image's built-in HEALTHCHECK (`wget http://localhost:$MAILDEV_WEB_PORT/healthz`)
+        # is unreliable in-container: `localhost` resolves to `::1` there,
+        # but the app only listens on IPv4, so it always reports unhealthy.
+        # `--no-healthcheck` looked like the fix but backfires: GitHub
+        # Actions' own readiness script assumes `.State.Health.Status`
+        # exists whenever the image declares a HEALTHCHECK
+        # (`.Config.Healthcheck`), which is baked into the image regardless
+        # — with `--no-healthcheck`, that field is missing and the script
+        # itself crashes (template parsing error), aborting the job. So
+        # instead of disabling it, override it with an equivalent check
+        # that actually passes (127.0.0.1 instead of localhost sidesteps
+        # the IPv6 issue).
+        options: >-
+          --health-cmd "wget -O - http://127.0.0.1:1080/healthz || exit 1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://acelerador_saas:acelerador_saas@localhost:5432/acelerador_saas
+      DATABASE_URL_UNPOOLED: postgresql://acelerador_saas:acelerador_saas@localhost:5432/acelerador_saas
+      SMTP_HOST: localhost
+      SMTP_PORT: 1025
+      SMTP_SECURE: false
+      SMTP_USER: ""
+      SMTP_PASS: ""
+      SMTP_FROM: noreply@acelerador-saas.local
+      AUTH_SECRET: ci-only-secret-not-for-production
+      APP_URL: http://localhost:3000
+      # Real Stripe test-mode key — e2e/billing/* hits the real Stripe API
+      # (no mocks, see e2e/helpers/stripe.js), so this can't be a placeholder
+      # like the vars above. Set in the repo's Actions secrets (Settings >
+      # Secrets and variables > Actions > STRIPE_SECRET_KEY) with a
+      # `sk_test_...` key from a Stripe test-mode account.
+      STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+      # Only used to locally sign synthetic webhook events before POSTing
+      # them to our own route (see e2e/helpers/stripe.js) — never sent to
+      # Stripe, so any non-empty placeholder works here, same as .env.example.
+      STRIPE_WEBHOOK_SECRET: whsec_ci-only-not-for-production
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - run: npm ci
+
+      - run: npm run format:check
+
+      - run: npm run lint
+
+      - run: npm run build
+
+      - run: npm run db:migrate
+
+      - run: npm test
